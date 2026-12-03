@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.db import transaction
 
 from core.services import BaseService
@@ -8,6 +10,7 @@ from core.services.utils import (
     model_representation
 )
 from core.signals import register_service_signal
+from invoice.financial_events import invoice_paid
 from invoice.models import (
     Bill,
     PaymentInvoice,
@@ -106,10 +109,32 @@ class PaymentInvoiceService(BaseService):
 
     def _update_all_dependencies_for_payment(self, payment_invoice, payment_status, invoice_status):
         invoices, bills = resolve_payment_details(payment_invoice)
+        newly_paid = []
+        if (
+            payment_status == DetailPaymentInvoice.DetailPaymentStatus.ACCEPTED
+            and invoice_status == Invoice.Status.PAID
+        ):
+            # Locked, so that concurrent payments cannot both announce the same invoice.
+            invoices = list(
+                Invoice.objects.select_for_update().filter(pk__in=invoices.values("pk")).order_by("id")
+            )
+            newly_paid = [invoice for invoice in invoices if invoice.status != Invoice.Status.PAID]
         payment_details = payment_invoice.invoice_payments.all()
         self._update_detail(payment_details, payment_status)
         self._update_detail(invoices, invoice_status)
         self._update_detail(bills, invoice_status)
+        for invoice in newly_paid:
+            invoice_paid.send(
+                sender=Invoice,
+                invoice=invoice,
+                payment=payment_invoice,
+                amount=sum(
+                    (Decimal(str(line.amount_total)) for line in invoice.line_items.all()),
+                    Decimal("0"),
+                ),
+                date=payment_invoice.date_payment,
+                user=self.user,
+            )
 
     def _update_detail(self, detail_collection, status):
         for detail in detail_collection:

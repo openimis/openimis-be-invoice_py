@@ -1,5 +1,9 @@
+from decimal import Decimal
 from typing import Dict, List, Union
 
+from django.db import transaction
+
+from invoice.financial_events import invoice_issued
 from invoice.models import Invoice, InvoiceLineItem
 from core.services import BaseService
 from core.services.utils import get_generic_type
@@ -59,6 +63,7 @@ class InvoiceService(BaseService):
 
     @classmethod
     @register_service_signal('signal_after_invoice_module_invoice_create_service')
+    @transaction.atomic
     def invoice_create(cls, **kwargs):
         convert_results = kwargs.get('result', {})
         if 'invoice_data' in convert_results and 'invoice_data_line' in convert_results:
@@ -84,4 +89,12 @@ class InvoiceService(BaseService):
                         invoice_update["amount_discount"] += 0 if result_invoice_line["data"]["discount"] else \
                             result_invoice_line["data"]["discount"]
                 generated_invoice = invoice_service.update(invoice_update)
+                if generated_invoice["success"] is True:
+                    invoice = Invoice.objects.get(id=invoice_update["id"])
+                    invoice_issued.send(
+                        sender=Invoice,
+                        invoice=invoice,
+                        amount=Decimal(str(invoice.amount_total)),
+                        user=user,
+                    )
                 return generated_invoice
